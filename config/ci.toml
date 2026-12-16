@@ -1,6 +1,7 @@
 # Project policy for the ci-rust check suite.
 msrv = "1.89"
 crate-prefix = "pearl"
+main-crate = "pearl-terminal"
 
 [[banned]]
 pattern = "\\bdbg!\\s*\\("

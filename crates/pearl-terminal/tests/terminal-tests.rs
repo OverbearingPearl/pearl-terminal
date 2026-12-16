@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::io::Write;
 use std::rc::Rc;
 
+use pearl_terminal::Screen;
 use pearl_terminal::probe::{parse_keyboard_flags, parse_name};
 use pearl_terminal::screen::{pop_key_flags, push_key_flags, restore};
-use pearl_terminal::Screen;
 
 #[derive(Clone, Default)]
 struct Tape(Rc<RefCell<Vec<u8>>>);
@@ -68,7 +68,10 @@ fn restore_leaves_the_screen_paste_mouse_and_flags() {
     let sent = String::from_utf8(out).unwrap();
     assert!(sent.contains("\x1b[?1049l"), "alt screen: {sent:?}");
     assert!(sent.contains("\x1b[?2004l"), "paste: {sent:?}");
-    assert!(cfg!(windows) || sent.contains("\x1b[<1u"), "flags: {sent:?}");
+    assert!(
+        cfg!(windows) || sent.contains("\x1b[<1u"),
+        "flags: {sent:?}"
+    );
 }
 
 #[test]
