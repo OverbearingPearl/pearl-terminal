@@ -1,0 +1,22 @@
+[package]
+name = "pearl-terminal"
+description = "The terminal lease the pearl screens share: probe, guard, and an event-driven runtime."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "README.md"
+keywords = ["cli", "terminal", "tui"]
+categories = ["command-line-utilities"]
+
+[dependencies]
+crossterm.workspace = true
+futures.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+rstest.workspace = true
