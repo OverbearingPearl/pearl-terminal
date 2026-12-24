@@ -9,14 +9,18 @@
 //! story; only `probe` touches a tty.
 
 use std::env;
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::time::Instant;
 
 /// Query order matters: DA1 is the fence. Every terminal that answers at all
 /// answers it, so once it arrives the earlier queries are done answering.
+#[cfg(unix)]
 const QUERY: &[u8] = b"\x1b[>0q\x1b[?u\x1b[c";
 /// Long enough for a slow terminal, short enough that a silent one starts
 /// the screen without a noticeable pause.
+#[cfg(unix)]
 const PROBE_MS: u64 = 600;
 
 /// Whether chords such as `C-i` and `M-f` arrive as distinct keys.
@@ -102,6 +106,7 @@ pub fn parse_keyboard_flags(reply: &[u8]) -> bool {
 }
 
 /// Whether the primary device attributes fence has arrived.
+#[cfg(unix)]
 fn has_da1(reply: &[u8]) -> bool {
     let mut at = 0;
     while at + 3 <= reply.len() {
@@ -138,11 +143,25 @@ fn normalize(raw: &str) -> String {
     }
 }
 
+/// The name the environment gives when the terminal itself stayed silent.
+///
+/// `WT_SESSION` is what Windows Terminal puts in every tab it opens, and it is
+/// the one thing that tells a terminal that draws box characters from a bare
+/// conhost whose font has no glyphs for them. Separating the two lets a screen
+/// tell a person why their frame arrives as squares, instead of guessing that
+/// the terminal is merely strange.
+fn env_name(wt_session: bool) -> Option<String> {
+    if wt_session {
+        return Some(String::from("Windows Terminal"));
+    }
+    env::var("TERM_PROGRAM").ok().map(|value| normalize(&value))
+}
+
 /// Use the probe's answers, falling back to the environment when a terminal
 /// stays silent about its name.
 fn from_replies(reply: &[u8], enhanced: bool) -> Terminal {
     let name = parse_name(reply)
-        .or_else(|| env::var("TERM_PROGRAM").ok().map(|value| normalize(&value)))
+        .or_else(|| env_name(false))
         .unwrap_or_else(|| String::from("unknown terminal"));
     Terminal::new(
         name,
@@ -203,8 +222,14 @@ pub fn probe() -> Terminal {
     from_replies(&reply, parse_keyboard_flags(&reply))
 }
 
-/// There is no probing tty here; the environment is the honest fallback.
+/// No terminal here answers a query -- the Windows console says nothing to
+/// XTVERSION and has no kitty keyboard protocol to report -- so the environment
+/// is the whole answer, and the encoding stays plain because nothing better
+/// was asked for.
 #[cfg(not(unix))]
 pub fn probe() -> Terminal {
-    from_replies(&[], false)
+    match env_name(env::var_os("WT_SESSION").is_some()) {
+        Some(name) => Terminal::new(name, Encoding::Plain),
+        None => from_replies(&[], false),
+    }
 }

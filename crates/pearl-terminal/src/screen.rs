@@ -54,7 +54,7 @@ pub fn push_key_flags(out: &mut impl Write) -> io::Result<()> {
     #[cfg(windows)]
     {
         let _ = out;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     execute!(
@@ -72,7 +72,7 @@ pub fn pop_key_flags(out: &mut impl Write) -> io::Result<()> {
     #[cfg(windows)]
     {
         let _ = out;
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(windows))]
     execute!(out, PopKeyboardEnhancementFlags)
@@ -129,6 +129,15 @@ impl<W: Write> Screen<W> {
     /// moment raw mode is on, so a failure of any later command still hands
     /// the terminal back.
     pub fn enter(out: W, how: Enter) -> io::Result<Self> {
+        // Virtual terminal processing is a mode of the console, not of this
+        // screen: it is what makes `execute!` write escape sequences instead
+        // of falling back to WinAPI calls that some of these commands have no
+        // equivalent for. `supports_ansi` is the one place crossterm asks for
+        // it, it is idempotent, and crossterm never turns it off again --
+        // nothing to pair with in `restore`. A console that refuses the mode
+        // is not an error here: it only means the fallback stays.
+        #[cfg(windows)]
+        crossterm::ansi_support::supports_ansi();
         enable_raw_mode()?;
         let mut screen = Screen {
             out,
