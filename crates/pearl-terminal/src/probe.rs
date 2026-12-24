@@ -308,6 +308,55 @@ fn answered_fence(_reply: &[u8]) -> bool {
     false
 }
 
+/// Put a probe's tty into the mode the queries need and hand it back as it was.
+///
+/// The shell still owns the tty while the probe speaks: canonical mode holds
+/// bytes back until a newline that will never come, and echo prints the
+/// terminal's replies as `^[P>|...` over the prompt. The saved attributes go
+/// back on drop, on every exit including a failed write or a panic.
+#[cfg(unix)]
+struct Quiet {
+    fd: std::os::fd::RawFd,
+    saved: libc::termios,
+}
+
+#[cfg(unix)]
+impl Quiet {
+    fn enter(fd: std::os::fd::RawFd) -> Option<Self> {
+        let mut saved: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: fd is an open tty and `saved` is a valid termios buffer.
+        if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
+            return None;
+        }
+        let quiet = quieted(saved);
+        // SAFETY: `quiet` is a copy of attributes just read from this tty.
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) } != 0 {
+            return None;
+        }
+        Some(Self { fd, saved })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        // SAFETY: `saved` came from tcgetattr on this tty.
+        unsafe {
+            libc::tcsetattr(self.fd, libc::TCSANOW, &self.saved);
+        }
+    }
+}
+
+/// The attributes a probe speaks through: no canonical line buffering, no
+/// echo, and a read that returns each reply byte as it arrives.
+#[cfg(unix)]
+fn quieted(mut attrs: libc::termios) -> libc::termios {
+    attrs.c_lflag &= !(libc::ICANON | libc::ECHO | libc::ECHONL);
+    attrs.c_cc[libc::VMIN] = 1;
+    attrs.c_cc[libc::VTIME] = 0;
+    attrs
+}
+
 /// Send the three queries and collect their answers.
 ///
 /// This must run before any crossterm event poll: its reader thread owns
@@ -324,11 +373,11 @@ pub fn probe() -> Terminal {
     else {
         return from_replies(&[], false);
     };
+    let fd = tty.as_raw_fd();
+    let _quiet = Quiet::enter(fd);
     if tty.write_all(QUERY).is_err() || tty.flush().is_err() {
         return from_replies(&[], false);
     }
-
-    let fd = tty.as_raw_fd();
     let mut reply = Vec::new();
     let mut chunk = [0u8; 1024];
     let deadline = Instant::now() + std::time::Duration::from_millis(PROBE_MS);
@@ -366,5 +415,26 @@ pub fn probe() -> Terminal {
     match env_name(env::var_os("WT_SESSION").is_some()) {
         Some(name) => Terminal::new(name, Encoding::Plain),
         None => from_replies(&[], false),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_probe_turns_off_line_buffering_and_echo_but_keeps_the_rest() {
+        let mut attrs: libc::termios = unsafe { std::mem::zeroed() };
+        attrs.c_lflag = libc::ICANON | libc::ECHO | libc::ECHONL | libc::ISIG;
+        attrs.c_iflag = libc::ICRNL;
+        let quiet = quieted(attrs);
+        assert_eq!(
+            quiet.c_lflag & (libc::ICANON | libc::ECHO | libc::ECHONL),
+            0
+        );
+        assert_ne!(quiet.c_lflag & libc::ISIG, 0);
+        assert_eq!(quiet.c_iflag, libc::ICRNL);
+        assert_eq!(quiet.c_cc[libc::VMIN], 1);
+        assert_eq!(quiet.c_cc[libc::VTIME], 0);
     }
 }
