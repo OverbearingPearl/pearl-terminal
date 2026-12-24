@@ -5,8 +5,9 @@ the first key is read, borrow and return raw mode, the alternate buffer, paste,
 mouse and the keyboard flag stack on every way out, and wait for input without
 polling a frame nobody asked for.
 
-Used by [pearl-agent](https://github.com/OverbearingPearl/pearl-agent) and
-[pearl-keys-playground](https://github.com/OverbearingPearl/pearl-keys-playground).
+Used by [pearl-agent](https://github.com/OverbearingPearl/pearl-agent) (through
+its `pearl-ui` crate), [pearl-tui](https://github.com/OverbearingPearl/pearl-tui)
+and [pearl-keys-playground](https://github.com/OverbearingPearl/pearl-keys-playground).
 
 ```rust
 let mut screen = Screen::enter(io::stdout(), Enter { mouse: true })?;
