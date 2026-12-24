@@ -6,7 +6,10 @@ use std::io::Write;
 use std::rc::Rc;
 
 use pearl_terminal::Screen;
-use pearl_terminal::probe::{parse_keyboard_flags, parse_name};
+use pearl_terminal::notice::notice;
+use pearl_terminal::probe::{
+    Encoding, Platform, Support, Terminal, parse_keyboard_flags, parse_name, suggest,
+};
 use pearl_terminal::screen::{pop_key_flags, push_key_flags, restore};
 
 #[derive(Clone, Default)]
@@ -83,6 +86,64 @@ fn a_dropped_screen_without_hand_back_is_still_restored() {
     let sent = tape.sent();
     assert!(sent.contains("\x1b[?1049l"), "{sent:?}");
     assert!(cfg!(windows) || sent.contains("\x1b[<1u"), "{sent:?}");
+}
+
+#[test]
+fn a_terminal_that_answered_the_kitty_query_is_full_support() {
+    let terminal = Terminal::new("Ghostty", Encoding::Enhanced);
+    assert_eq!(terminal.support(), Support::Full);
+    assert!(notice(&terminal, Platform::Linux).is_none(), "quiet");
+}
+
+#[test]
+fn a_named_terminal_without_the_kitty_query_copy_is_degraded_and_silent() {
+    let terminal = Terminal::new("Terminal.app", Encoding::Plain);
+    assert_eq!(terminal.support(), Support::Degraded);
+    assert!(
+        notice(&terminal, Platform::MacOs).is_none(),
+        "no words, the screen just unbinds the chords"
+    );
+}
+
+#[test]
+fn a_silent_terminal_is_legacy_and_is_told_what_to_install() {
+    let terminal = Terminal::unknown();
+    assert_eq!(terminal.support(), Support::Legacy);
+
+    let windows = notice(&terminal, Platform::Windows).expect("notice");
+    assert!(windows.contains("unknown terminal"), "{windows}");
+    assert!(windows.contains("Microsoft.WindowsTerminal"), "{windows}");
+    assert!(windows.contains("Press Enter"), "{windows}");
+
+    let mac = notice(&terminal, Platform::MacOs).expect("notice");
+    assert!(mac.contains("Ghostty"), "{mac}");
+    let linux = notice(&terminal, Platform::Linux).expect("notice");
+    assert!(linux.contains("kitty"), "{linux}");
+    assert!(suggest(Platform::Linux).is_some());
+}
+
+#[test]
+fn a_silent_terminal_that_does_not_claim_a_known_name_is_still_legacy() {
+    // The Windows console without Windows Terminal sets neither WT_SESSION nor
+    // TERM_PROGRAM, so the probe has no name and no reply: nothing to trust.
+    let terminal = Terminal::unknown();
+    assert!(!terminal.answered());
+    assert_eq!(terminal.support(), Support::Legacy);
+}
+
+#[test]
+fn the_notice_waits_for_enter_and_clears_before_the_frame() {
+    let tape = Tape::default();
+    let mut out = tape.clone();
+    let mut keys: &[u8] = b"\n";
+    notice_for_test(&mut out, &mut keys, "boom");
+    let sent = tape.sent();
+    assert!(sent.starts_with("\x1b[2J\x1b[Hboom"), "{sent:?}");
+    assert!(sent.ends_with("\x1b[2J\x1b[H"), "{sent:?}");
+}
+
+fn notice_for_test(out: &mut Tape, keys: &mut &[u8], message: &str) {
+    pearl_terminal::acknowledge(out, keys, message).expect("acknowledge");
 }
 
 #[test]

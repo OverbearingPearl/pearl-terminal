@@ -10,10 +10,12 @@
 //! keyboard flag stack; `runtime` turns terminal events and thread wake-ups
 //! into one blocking `next`.
 
+pub mod notice;
 pub mod probe;
 pub mod runtime;
 pub mod screen;
 
-pub use probe::{Encoding, Terminal, probe};
+pub use notice::{acknowledge, ground, notice};
+pub use probe::{Encoding, Platform, Support, Terminal, platform, probe, suggest};
 pub use runtime::{Event, Runtime, Waker};
 pub use screen::{Enter, Screen};

@@ -32,12 +32,35 @@ pub enum Encoding {
     Enhanced,
 }
 
+/// How much of the lease the terminal can honour.
+///
+/// The order is the order of preference: a screen picks the highest tier its
+/// host reaches. See [`Terminal::support`] for what each tier asks of the
+/// screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Support {
+    /// The terminal is old or could not be identified: the frame may arrive as
+    /// squares and the keys may not be the ones the screen expects. Ask the
+    /// person before borrowing the screen and name a terminal to install.
+    Legacy,
+    /// The frame draws and keys arrive, but chords such as `C-i` and `M-f`
+    /// fold into the same byte, so a screen that reads them has to stay off
+    /// those bindings. Nothing is asked of the person.
+    Degraded,
+    /// Box-drawing, blocks, mouse, paste and the kitty keyboard protocol all
+    /// work. Nothing to do.
+    Full,
+}
+
 /// What the probe learned. The name is for the person; the encoding is for
 /// the editors, which need to know whether chords arrive intact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Terminal {
     name: String,
     encoding: Encoding,
+    /// Whether anything at all answered a query, or named the host in the
+    /// environment. Silence is the only evidence a legacy terminal leaves.
+    answered: bool,
 }
 
 impl Terminal {
@@ -46,12 +69,23 @@ impl Terminal {
         Self {
             name: name.into(),
             encoding,
+            answered: true,
         }
     }
 
     /// The fallback when nothing answers: plain keys, no certain identity.
     pub fn unknown() -> Self {
-        Self::new("unknown terminal", Encoding::Plain)
+        Self {
+            name: String::from("unknown terminal"),
+            encoding: Encoding::Plain,
+            answered: false,
+        }
+    }
+
+    /// Whether the host answered a query or named itself in the environment.
+    /// A terminal that did neither is one nothing is known about.
+    pub fn answered(&self) -> bool {
+        self.answered
     }
 
     /// The name shown to the person under a banner.
@@ -62,6 +96,85 @@ impl Terminal {
     /// Whether chords such as `C-i` and `M-f` arrive as distinct keys.
     pub fn encoding(&self) -> Encoding {
         self.encoding
+    }
+
+    /// Which support tier this terminal reaches.
+    ///
+    /// The kitty protocol is the one signal that is *known* rather than
+    /// guessed: a terminal that answered the query reads every chord, and one
+    /// that did not answers `C-i` and `Tab` with the same byte, so the screen
+    /// must not bind them. A name the probe recognises and did not answer the
+    /// query for is a terminal whose frame draws and whose chords do not; any
+    /// other name is a terminal we know nothing about, which is the tier that
+    /// has to ask.
+    pub fn support(&self) -> Support {
+        if self.encoding == Encoding::Enhanced {
+            Support::Full
+        } else if self.answered || is_known(&self.name) {
+            Support::Degraded
+        } else {
+            Support::Legacy
+        }
+    }
+}
+
+/// Whether the name is one the probe has learned enough about to say the frame
+/// draws. Matching is on the lowercased needle because `normalize` already
+/// spelled the known hosts out and unknown names arrive however the terminal
+/// spelled itself.
+pub fn is_known(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [
+        "ghostty",
+        "terminal.app",
+        "wezterm",
+        "iterm",
+        "kitty",
+        "vscode",
+        "windows terminal",
+        "conemu",
+        "mintty",
+        "rio",
+        "alacritty",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// The terminal to suggest to a person whose host is the legacy tier, or
+/// `None` when no honest suggestion exists for the platform.
+///
+/// The suggestion has to be something that can be installed the same way on
+/// the platform it names, because the person reading it is being asked to do
+/// one thing: install this, come back.
+pub fn suggest(platform: Platform) -> Option<&'static str> {
+    match platform {
+        Platform::Windows => Some("Windows Terminal (winget install Microsoft.WindowsTerminal)"),
+        Platform::MacOs => Some("Ghostty (brew install --cask ghostty) or WezTerm"),
+        Platform::Linux => Some("kitty, WezTerm or Ghostty from your package manager"),
+    }
+}
+
+/// What the platform has to say about the person. A parameter rather than a
+/// call to `cfg!` so a story can try the advice of a platform it is not on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    MacOs,
+    Linux,
+}
+
+/// The platform this build runs on.
+pub fn platform() -> Platform {
+    platform_of(env::consts::OS)
+}
+
+/// The platform named by an `env::consts::OS` spelling.
+pub fn platform_of(os: &str) -> Platform {
+    match os {
+        "windows" => Platform::Windows,
+        "macos" => Platform::MacOs,
+        _ => Platform::Linux,
     }
 }
 
@@ -138,6 +251,8 @@ fn normalize(raw: &str) -> String {
         String::from("iTerm2")
     } else if lower.contains("kitty") {
         String::from("kitty")
+    } else if lower.contains("vscode") {
+        String::from("VS Code")
     } else {
         raw.to_string()
     }
@@ -154,23 +269,43 @@ fn env_name(wt_session: bool) -> Option<String> {
     if wt_session {
         return Some(String::from("Windows Terminal"));
     }
-    env::var("TERM_PROGRAM").ok().map(|value| normalize(&value))
+    if let Ok(program) = env::var("TERM_PROGRAM") {
+        return Some(normalize(&program));
+    }
+    env::var("TERM")
+        .ok()
+        .filter(|term| is_known(term))
+        .map(|term| normalize(&term))
 }
 
 /// Use the probe's answers, falling back to the environment when a terminal
 /// stays silent about its name.
 fn from_replies(reply: &[u8], enhanced: bool) -> Terminal {
-    let name = parse_name(reply)
-        .or_else(|| env_name(false))
-        .unwrap_or_else(|| String::from("unknown terminal"));
-    Terminal::new(
-        name,
-        if enhanced {
+    let named = parse_name(reply).or_else(|| env_name(false));
+    // A terminal that answers DA1 is a terminal that speaks CSI and will draw
+    // the frame; one that answers nothing at all is the one to ask about.
+    let answered = named.is_some() || answered_fence(reply);
+    Terminal {
+        name: named.unwrap_or_else(|| String::from("unknown terminal")),
+        encoding: if enhanced {
             Encoding::Enhanced
         } else {
             Encoding::Plain
         },
-    )
+        answered,
+    }
+}
+
+/// Whether the device attributes fence arrived. Nothing answers on the
+/// Windows console, so silence there is the whole answer.
+#[cfg(unix)]
+fn answered_fence(reply: &[u8]) -> bool {
+    has_da1(reply)
+}
+
+#[cfg(not(unix))]
+fn answered_fence(_reply: &[u8]) -> bool {
+    false
 }
 
 /// Send the three queries and collect their answers.

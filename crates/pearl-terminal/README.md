@@ -30,6 +30,34 @@ back, and its panic hook does the same for a panic. `Runtime::next` blocks until
 a terminal event, a `Waker::wake` from any thread, or a tick the screen asked
 for -- a screen at rest sets no tick and draws nothing.
 
+## Support tiers
+
+`probe()` answers with a name and an encoding, and `Terminal::support()` turns
+both into one of three tiers. Nothing is asked of the person in the first two.
+
+- `Support::Full`: the terminal answered the kitty keyboard query, so chords
+  such as `C-i` and `M-f` arrive distinct. Draw and bind everything.
+- `Support::Degraded`: the terminal draws the frame and reads keys, but folds
+  shifted keys into the same byte. The screen leaves the chords its editors
+  cannot read unbound; the person sees nothing. Being named by the probe or by
+  `$TERM_PROGRAM`/`$TERM` is what separates this from the tier below: nothing
+  answered, but something identified the host.
+- `Support::Legacy`: nothing answered and nothing named the host. The frame may
+  arrive as squares. `notice()` gives the message to show -- it names a terminal
+  to install for the platform (`suggest(platform())`), and `acknowledge()` shows
+  it, waits for Enter and clears it. `ground()` does both when a notice is due.
+  The screen is still drawn afterwards: the notice is advice, not a refusal.
+
+```rust
+let info = probe();
+let mut screen = Screen::enter(io::stdout(), Enter { mouse: true })?;
+ground(&mut io::stdout(), &mut io::stdin().lock(), &info)?;
+```
+
+Do not downgrade the frame's characters to ASCII on a legacy terminal. The
+missing-glyph signal cannot be probed -- a silent terminal is silent -- and a
+guessed downgrade looks worse than squares and splits rendering in two.
+
 ## Windows
 
 `Screen::enter` turns on virtual terminal processing for the console before it
