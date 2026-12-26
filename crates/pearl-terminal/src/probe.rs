@@ -14,6 +14,15 @@ use std::io::{Read, Write};
 #[cfg(unix)]
 use std::time::Instant;
 
+/// The glyph sent to measure how wide an East Asian Ambiguous character is
+/// drawn. U+256D BOX DRAWINGS LIGHT ARC DOWN AND RIGHT is the corner the
+/// cards are framed with, and it is Ambiguous: one column on most terminals,
+/// two under the CJK ambiguous-wide setting.
+pub const AMBIGUOUS_PROBE: char = '╭';
+/// The environment variable that overrides the measurement when the terminal
+/// cannot be asked. `auto` leaves the measurement in charge.
+pub const WIDTH_ENV: &str = "PEARL_AMBIGUOUS_WIDTH";
+
 /// Query order matters: DA1 is the fence. Every terminal that answers at all
 /// answers it, so once it arrives the earlier queries are done answering.
 #[cfg(unix)]
@@ -30,6 +39,21 @@ pub enum Encoding {
     Plain,
     /// The kitty keyboard protocol, where the modifiers are in the sequence.
     Enhanced,
+}
+
+/// How many columns the terminal draws an East Asian Ambiguous character in.
+///
+/// `╭`, `─` and `│` are Ambiguous, and a Chinese Windows console set to
+/// ambiguous-wide draws each of them two cells wide while `unicode-width`
+/// counts one. A screen that lays its cards out by counting columns has to
+/// count them the way the terminal draws them, or every line drifts left and
+/// leaves the previous frame showing at the right edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    /// One column each, the unicode-width default.
+    Narrow,
+    /// Two columns each, as the CJK ambiguous-wide setting draws them.
+    Wide,
 }
 
 /// How much of the lease the terminal can honour.
@@ -61,6 +85,8 @@ pub struct Terminal {
     /// Whether anything at all answered a query, or named the host in the
     /// environment. Silence is the only evidence a legacy terminal leaves.
     answered: bool,
+    /// How the terminal draws Ambiguous characters, measured or overridden.
+    width: Width,
 }
 
 impl Terminal {
@@ -70,6 +96,7 @@ impl Terminal {
             name: name.into(),
             encoding,
             answered: true,
+            width: Width::Narrow,
         }
     }
 
@@ -79,7 +106,19 @@ impl Terminal {
             name: String::from("unknown terminal"),
             encoding: Encoding::Plain,
             answered: false,
+            width: Width::Narrow,
         }
+    }
+
+    /// The same terminal with its ambiguous width settled.
+    pub fn with_width(mut self, width: Width) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// How the terminal draws East Asian Ambiguous characters such as `╭`.
+    pub fn width(&self) -> Width {
+        self.width
     }
 
     /// Whether the host answered a query or named itself in the environment.
@@ -176,6 +215,67 @@ pub fn platform_of(os: &str) -> Platform {
         "macos" => Platform::MacOs,
         _ => Platform::Linux,
     }
+}
+
+/// Read the `PEARL_AMBIGUOUS_WIDTH` spelling: `narrow` or `wide` settles it,
+/// `auto` and anything else leaves the measurement in charge.
+pub fn width_override(value: Option<&str>) -> Option<Width> {
+    match value?.trim().to_ascii_lowercase().as_str() {
+        "narrow" => Some(Width::Narrow),
+        "wide" => Some(Width::Wide),
+        _ => None,
+    }
+}
+
+/// Which width a measured advance of an Ambiguous glyph means. The glyph is a
+/// single column on a narrow terminal and two on a wide one; a console that
+/// moved the cursor backwards or not at all told us nothing, so it stays on
+/// the default.
+pub fn width_from_columns(before: u16, after: u16) -> Width {
+    if after >= before && after - before >= 2 {
+        Width::Wide
+    } else {
+        Width::Narrow
+    }
+}
+
+/// The width the environment asks for, if the person set one.
+fn env_width() -> Option<Width> {
+    width_override(env::var(WIDTH_ENV).ok().as_deref())
+}
+
+/// Measure how wide the terminal draws an Ambiguous glyph.
+///
+/// Only Windows consoles are measured: the ambiguous-wide setting is theirs,
+/// and asking a Unix terminal for its cursor position would read a reply from
+/// the tty the probe has not quieted yet. `None` means the question could not
+/// be asked or answered, and the caller keeps the narrow default.
+#[cfg(windows)]
+fn measure_width() -> Option<Width> {
+    use crossterm::cursor::{Hide, MoveToColumn, Show, position};
+    use crossterm::execute;
+    use std::io::Write;
+    let mut out = std::io::stdout();
+    let (before, _) = position().ok()?;
+    execute!(out, Hide, MoveToColumn(0)).ok()?;
+    write!(out, "{AMBIGUOUS_PROBE}").ok()?;
+    out.flush().ok()?;
+    let measured = position().ok();
+    execute!(out, MoveToColumn(0), Show).ok();
+    let (after, _) = measured?;
+    Some(width_from_columns(before, after))
+}
+
+#[cfg(not(windows))]
+fn measure_width() -> Option<Width> {
+    None
+}
+
+/// Settle the ambiguous width: the environment's word first, then the
+/// measurement, then the narrow default every terminal but a wide console
+/// draws.
+fn resolve_width() -> Width {
+    env_width().or_else(measure_width).unwrap_or(Width::Narrow)
 }
 
 /// Read an XTVERSION reply as a human-readable name.
@@ -293,6 +393,7 @@ fn from_replies(reply: &[u8], enhanced: bool) -> Terminal {
             Encoding::Plain
         },
         answered,
+        width: Width::Narrow,
     }
 }
 
@@ -403,7 +504,7 @@ pub fn probe() -> Terminal {
             Err(_) => break,
         }
     }
-    from_replies(&reply, parse_keyboard_flags(&reply))
+    from_replies(&reply, parse_keyboard_flags(&reply)).with_width(resolve_width())
 }
 
 /// No terminal here answers a query -- the Windows console says nothing to
@@ -412,10 +513,11 @@ pub fn probe() -> Terminal {
 /// was asked for.
 #[cfg(not(unix))]
 pub fn probe() -> Terminal {
-    match env_name(env::var_os("WT_SESSION").is_some()) {
+    let terminal = match env_name(env::var_os("WT_SESSION").is_some()) {
         Some(name) => Terminal::new(name, Encoding::Plain),
         None => from_replies(&[], false),
-    }
+    };
+    terminal.with_width(resolve_width())
 }
 
 #[cfg(all(test, unix))]
