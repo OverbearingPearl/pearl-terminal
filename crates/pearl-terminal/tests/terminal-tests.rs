@@ -8,7 +8,8 @@ use std::rc::Rc;
 use pearl_terminal::Screen;
 use pearl_terminal::notice::notice;
 use pearl_terminal::probe::{
-    Encoding, Platform, Support, Terminal, parse_keyboard_flags, parse_name, suggest,
+    Encoding, Platform, Support, Terminal, Width, parse_keyboard_flags, parse_name, suggest,
+    width_from_columns, width_override,
 };
 use pearl_terminal::screen::{pop_key_flags, push_key_flags, restore};
 
@@ -140,6 +141,30 @@ fn the_notice_waits_for_enter_and_clears_before_the_frame() {
     let sent = tape.sent();
     assert!(sent.starts_with("\x1b[2J\x1b[Hboom"), "{sent:?}");
     assert!(sent.ends_with("\x1b[2J\x1b[H"), "{sent:?}");
+}
+
+#[test]
+fn an_ambiguous_glyph_two_columns_wide_means_a_wide_terminal() {
+    assert_eq!(width_from_columns(5, 7), Width::Wide);
+    assert_eq!(width_from_columns(5, 6), Width::Narrow);
+    // A console that could not move the cursor tells us nothing.
+    assert_eq!(width_from_columns(5, 5), Width::Narrow);
+    assert_eq!(width_from_columns(5, 3), Width::Narrow);
+}
+
+#[test]
+fn the_environment_word_overrides_the_measurement_and_auto_leaves_it_alone() {
+    assert_eq!(width_override(Some("wide")), Some(Width::Wide));
+    assert_eq!(width_override(Some(" NARROW ")), Some(Width::Narrow));
+    assert_eq!(width_override(Some("auto")), None);
+    assert_eq!(width_override(None), None);
+}
+
+#[test]
+fn a_terminal_carries_the_width_settled_on_it() {
+    let terminal = Terminal::unknown();
+    assert_eq!(terminal.width(), Width::Narrow);
+    assert_eq!(terminal.with_width(Width::Wide).width(), Width::Wide);
 }
 
 fn notice_for_test(out: &mut Tape, keys: &mut &[u8], message: &str) {

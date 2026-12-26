@@ -16,6 +16,9 @@ pub mod runtime;
 pub mod screen;
 
 pub use notice::{acknowledge, ground, notice};
-pub use probe::{Encoding, Platform, Support, Terminal, platform, probe, suggest};
+pub use probe::{
+    AMBIGUOUS_PROBE, Encoding, Platform, Support, Terminal, WIDTH_ENV, Width, platform, probe,
+    suggest, width_from_columns, width_override,
+};
 pub use runtime::{Event, Runtime, Waker};
 pub use screen::{Enter, Screen};
