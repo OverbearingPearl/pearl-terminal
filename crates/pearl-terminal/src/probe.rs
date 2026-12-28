@@ -250,20 +250,24 @@ fn env_width() -> Option<Width> {
 /// and asking a Unix terminal for its cursor position would read a reply from
 /// the tty the probe has not quieted yet. `None` means the question could not
 /// be asked or answered, and the caller keeps the narrow default.
+///
+/// The starting column is taken as 0 because the glyph is printed at column 0,
+/// so the cursor's column afterwards is the advance it made. The glyph is
+/// cleared before the cursor is restored, leaving nothing on the first line.
 #[cfg(windows)]
 fn measure_width() -> Option<Width> {
     use crossterm::cursor::{Hide, MoveToColumn, Show, position};
     use crossterm::execute;
+    use crossterm::terminal::{Clear, ClearType};
     use std::io::Write;
     let mut out = std::io::stdout();
-    let (before, _) = position().ok()?;
     execute!(out, Hide, MoveToColumn(0)).ok()?;
     write!(out, "{AMBIGUOUS_PROBE}").ok()?;
     out.flush().ok()?;
     let measured = position().ok();
-    execute!(out, MoveToColumn(0), Show).ok();
+    execute!(out, MoveToColumn(0), Clear(ClearType::UntilNewLine), Show).ok();
     let (after, _) = measured?;
-    Some(width_from_columns(before, after))
+    Some(width_from_columns(0, after))
 }
 
 #[cfg(not(windows))]
