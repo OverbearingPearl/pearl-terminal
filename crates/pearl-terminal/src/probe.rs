@@ -513,13 +513,20 @@ pub fn probe() -> Terminal {
 
 /// No terminal here answers a query -- the Windows console says nothing to
 /// XTVERSION and has no kitty keyboard protocol to report -- so the environment
-/// is the whole answer, and the encoding stays plain because nothing better
-/// was asked for.
+/// is the whole answer about the *name*.
+///
+/// The encoding is another matter. crossterm reads keys through
+/// `ReadConsoleInputW`, which hands back each record's own control state: a
+/// `C-n` or `M-f` arrives with its CONTROL or ALT modifier set and never folds
+/// into the byte a plain letter would have carried. The kitty protocol is what
+/// Unix needs in order to tell those apart; the console already reports them.
+/// Saying `Plain` here would strip every Ctrl/Alt letter binding the editors
+/// offer, for a limit this platform does not have.
 #[cfg(not(unix))]
 pub fn probe() -> Terminal {
     let terminal = match env_name(env::var_os("WT_SESSION").is_some()) {
-        Some(name) => Terminal::new(name, Encoding::Plain),
-        None => from_replies(&[], false),
+        Some(name) => Terminal::new(name, Encoding::Enhanced),
+        None => from_replies(&[], true),
     };
     terminal.with_width(resolve_width())
 }
