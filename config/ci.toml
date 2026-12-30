@@ -1,5 +1,5 @@
 # Project policy for the ci-rust check suite.
-msrv = "1.89"
+msrv = "1.101"
 crate-prefix = "pearl"
 main-crate = "pearl-terminal"
 
