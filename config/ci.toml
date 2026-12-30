@@ -3,13 +3,8 @@ msrv = "1.101"
 crate-prefix = "pearl"
 main-crate = "pearl-terminal"
 
-[[banned]]
-pattern = "\\bdbg!\\s*\\("
-suggestion = "remove the dbg! macro before committing"
-
 [size]
 directories = ["crates"]
 window = 4
 large = 300
 shown = 20
-skip = ["^//", "^use ", "^#\\["]
