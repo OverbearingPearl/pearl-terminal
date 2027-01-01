@@ -8,10 +8,12 @@
 //! Nothing here knows what a screen shows. `probe` speaks the terminal's own
 //! queries; `screen` owns raw mode, the alternate buffer, paste, mouse and the
 //! keyboard flag stack; `runtime` turns terminal events and thread wake-ups
-//! into one blocking `next`.
+//! into one blocking `next`, and `rejoin` puts a mouse report back together
+//! when the tty read cut it in two.
 
 pub mod notice;
 pub mod probe;
+pub mod rejoin;
 pub mod runtime;
 pub mod screen;
 

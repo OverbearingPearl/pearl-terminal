@@ -183,3 +183,28 @@ fn handing_back_twice_pops_the_flags_once() {
     let popped = sent.matches("\x1b[<1u").count();
     assert!(cfg!(windows) || popped == 1, "popped {popped}: {sent:?}");
 }
+
+#[test]
+fn a_wheel_report_the_tty_read_cut_in_two_is_one_mouse_event_not_a_key() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
+    use pearl_terminal::Event;
+    use pearl_terminal::rejoin::Rejoin;
+
+    let now = std::time::Instant::now();
+    let mut rejoin = Rejoin::new();
+    rejoin.push(
+        Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::empty())),
+        now,
+    );
+    for ch in "[<64;10;5M".chars() {
+        rejoin.push(
+            Event::Key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::empty())),
+            now,
+        );
+    }
+    match rejoin.pop() {
+        Some(Event::Mouse(mouse)) => assert_eq!(mouse.kind, MouseEventKind::ScrollUp),
+        other => panic!("{other:?}"),
+    }
+    assert!(rejoin.pop().is_none(), "no M key reaches the screen");
+}

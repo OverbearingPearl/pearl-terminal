@@ -37,6 +37,13 @@ back, and its panic hook does the same for a panic. `Runtime::next` blocks until
 a terminal event, a `Waker::wake` from any thread, or a tick the screen asked
 for -- a screen at rest sets no tick and draws nothing.
 
+A mouse report whose first byte ends a tty read arrives cut in two -- a lone
+`ESC`, then `[<64;10;5M` as ten keys -- and the `M` at the end of it opens what
+a screen binds there. `Runtime::next` holds the lone `ESC` for 30ms, puts the
+report back together as the one mouse event it always was, and only gives the
+`ESC` back as the Esc key when nothing follows it. The hold costs no tick: the
+runtime wakes for it on its own, and a screen at rest still sets none.
+
 ## Support tiers
 
 `probe()` answers with a name and an encoding, and `Terminal::support()` turns

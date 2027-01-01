@@ -10,12 +10,14 @@
 use std::io;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{Event as TerminalEvent, EventStream, KeyEvent, KeyEventKind, MouseEvent};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 use futures::executor::block_on;
 use futures::{FutureExt, StreamExt};
+
+use crate::rejoin::Rejoin;
 
 /// What a live screen waits on.
 #[derive(Debug)]
@@ -52,10 +54,18 @@ impl Waker {
 enum Signal {
     Wake,
     Tick,
+    /// A held `ESC` has waited out its hold and is the Esc key after all.
+    Release,
 }
 
 struct TickerState {
     period: Option<Duration>,
+    /// When the next tick is due, kept absolute so a release armed in between
+    /// does not push the tick back.
+    next_tick: Option<Instant>,
+    /// When a held `ESC` is given up on, set by the runtime and cleared here
+    /// the one time it fires.
+    release: Option<Instant>,
     stopped: bool,
 }
 
@@ -69,6 +79,8 @@ impl Ticker {
         let state = Arc::new((
             Mutex::new(TickerState {
                 period: None,
+                next_tick: None,
+                release: None,
                 stopped: false,
             }),
             Condvar::new(),
@@ -85,7 +97,20 @@ impl Ticker {
         let (lock, cv) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
         state.period = period;
+        state.next_tick = period.map(|period| Instant::now() + period);
         cv.notify_all();
+    }
+
+    /// Arm the one-shot release at `deadline`, or disarm it when nothing is
+    /// held. Every call is the whole truth: a hold that was released cannot
+    /// leave a release behind to wake the screen for nothing.
+    fn arm_release(&self, deadline: Option<Instant>) {
+        let (lock, cv) = &*self.state;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        if state.release != deadline {
+            state.release = deadline;
+            cv.notify_all();
+        }
     }
 
     fn stop(&mut self) {
@@ -107,22 +132,41 @@ fn ticker_loop(shared: Arc<(Mutex<TickerState>, Condvar)>, tx: UnboundedSender<S
         if state.stopped {
             return;
         }
-        let period = match state.period {
-            Some(period) => period,
-            None => {
-                state = cv.wait(state).unwrap_or_else(|e| e.into_inner());
-                continue;
-            }
+        let now = Instant::now();
+        let due = match (state.next_tick, state.release) {
+            (Some(tick), Some(release)) => Some(tick.min(release)),
+            (tick, release) => tick.or(release),
         };
-        let (next, outcome) = cv
-            .wait_timeout(state, period)
-            .unwrap_or_else(|e| e.into_inner());
-        state = next;
-        if state.stopped {
-            return;
+        let Some(due) = due else {
+            state = cv.wait(state).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        if due > now {
+            let (next, _) = cv
+                .wait_timeout(state, due - now)
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+            continue;
         }
-        if outcome.timed_out() {
+        let mut tick = false;
+        if state.next_tick == Some(due) {
+            tick = true;
+            // The next tick is measured from now, not from the one that
+            // should have fired: a screen that paused for a second is owed
+            // one tick, not thirty to catch up with.
+            state.next_tick = state.period.map(|period| Instant::now() + period);
+        }
+        let mut release = false;
+        if state.release == Some(due) {
+            release = true;
+            state.release = None;
+        }
+        drop(state);
+        if tick {
             let _ = tx.unbounded_send(Signal::Tick);
+        }
+        if release {
+            let _ = tx.unbounded_send(Signal::Release);
         }
     }
 }
@@ -136,6 +180,8 @@ pub struct Runtime {
     keep: UnboundedSender<Signal>,
     waker: Waker,
     ticker: Ticker,
+    /// Puts a mouse report the tty read cut in two back together.
+    rejoin: Rejoin,
 }
 
 impl Runtime {
@@ -149,6 +195,7 @@ impl Runtime {
             keep: tx.clone(),
             waker: Waker { tx: tx.clone() },
             ticker: Ticker::spawn(tx),
+            rejoin: Rejoin::new(),
         }
     }
 
@@ -166,33 +213,56 @@ impl Runtime {
     /// Block until the next event, wake or tick.
     pub fn next(&mut self) -> io::Result<Event> {
         loop {
+            self.rejoin.expire(Instant::now());
+            if let Some(event) = self.rejoin.pop() {
+                return Ok(event);
+            }
+            // Wake once more when a held `ESC` has waited out its hold, even
+            // when the screen asked for no tick at all.
+            self.ticker.arm_release(self.rejoin.deadline());
             let stream = &mut self.stream;
             let signals = &mut self.signals;
             let _keep = &self.keep;
-            let outcome: io::Result<Option<Event>> = block_on(async {
+            let outcome: io::Result<Step> = block_on(async {
                 futures::select! {
                     event = stream.next().fuse() => match event {
-                        Some(Ok(event)) => Ok(map_event(event)),
+                        Some(Ok(event)) => Ok(match map_event(event) {
+                            Some(event) => Step::Terminal(event),
+                            // A release or focus event is not something a
+                            // screen acts on; wait for the next event instead
+                            // of returning an empty one.
+                            None => Step::Wait,
+                        }),
                         Some(Err(error)) => Err(error),
                         None => Err(io::Error::new(
                             io::ErrorKind::UnexpectedEof,
                             "the terminal event stream ended",
                         )),
                     },
-                    signal = signals.next().fuse() => Ok(signal.map(|signal| match signal {
-                        Signal::Wake => Event::Wake,
-                        Signal::Tick => Event::Tick,
-                    })),
+                    signal = signals.next().fuse() => Ok(match signal {
+                        Some(Signal::Wake) => Step::Event(Event::Wake),
+                        Some(Signal::Tick) => Step::Event(Event::Tick),
+                        // Nothing to hand over: the loop expires the hold and
+                        // gives the screen its Esc.
+                        Some(Signal::Release) | None => Step::Wait,
+                    }),
                 }
             });
             match outcome? {
-                Some(event) => return Ok(event),
-                // A release or focus event is not something a screen acts on;
-                // wait for the next event instead of returning an empty one.
-                None => continue,
+                Step::Event(event) => return Ok(event),
+                Step::Terminal(event) => self.rejoin.push(event, Instant::now()),
+                Step::Wait => {}
             }
         }
     }
+}
+
+/// What one wait handed back: something for the screen, something to put
+/// through the rejoin, or nothing to do yet.
+enum Step {
+    Event(Event),
+    Terminal(Event),
+    Wait,
 }
 
 impl Default for Runtime {
@@ -233,6 +303,28 @@ mod tests {
         ticker.set(Some(Duration::from_millis(10)));
         let first = block_on(rx.next());
         assert!(matches!(first, Some(Signal::Tick)));
+        ticker.set(None);
+        ticker.stop();
+    }
+
+    #[test]
+    fn an_armed_release_wakes_a_ticker_that_has_no_period() {
+        let (tx, mut rx) = unbounded();
+        let mut ticker = Ticker::spawn(tx);
+        ticker.arm_release(Some(Instant::now() + Duration::from_millis(10)));
+        let first = block_on(rx.next());
+        assert!(matches!(first, Some(Signal::Release)), "{first:?}");
+        ticker.stop();
+    }
+
+    #[test]
+    fn a_tick_and_a_release_take_turns_without_one_pushing_the_other_back() {
+        let (tx, mut rx) = unbounded();
+        let mut ticker = Ticker::spawn(tx);
+        ticker.set(Some(Duration::from_millis(40)));
+        ticker.arm_release(Some(Instant::now() + Duration::from_millis(10)));
+        assert!(matches!(block_on(rx.next()), Some(Signal::Release)));
+        assert!(matches!(block_on(rx.next()), Some(Signal::Tick)));
         ticker.set(None);
         ticker.stop();
     }
